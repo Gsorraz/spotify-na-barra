@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsDropShadowEffect, 
                                QWidget)
 
 APP_NAME = "Spotify na Barra"
-APP_VERSAO = "1.0.0"   # maior.menor.correção — aumentar a cada .exe novo (ver testes\logs\HISTORICO_VERSOES.md)
+APP_VERSAO = "1.0.1"  # maior.menor.correção — aumentar a cada .exe novo (ver testes\logs\HISTORICO_VERSOES.md)
 APP_ID = "SpotifyNaBarra"
 MINI_GAP = 14   # distância mínima (px) entre o último ícone da barra e o mini
 IS_WIN = sys.platform == "win32"
@@ -1947,11 +1947,60 @@ class PlayerPanel(QWidget):
             return
         cx, base = self.anchor
         scr = QGuiApplication.screenAt(QPoint(cx, base - 5)) or QGuiApplication.primaryScreen()
+        self._scr = scr
         g = scr.geometry()
         x = int(cx - self.width() / 2)
         x = max(g.left() + 4, min(x, g.right() - self.width() - 4))
         y = max(g.top() + 4, base - self.height() - 6)
+        self.bind_screen(scr)
         self.move(x, y)
+
+    def bind_screen(self, scr):
+        """Prende a janela ao monitor certo ANTES de mover/mostrar.
+        Com monitores de escala diferente (ex.: 100% e 150%), o Qt 6 às vezes deixa a janela ligada ao
+        monitor antigo: o conteúdo é desenhado na escala de um monitor dentro de uma janela do tamanho
+        do outro e o painel aparece cortado (direita/baixo)."""
+        try:
+            self.create()
+            wh = self.windowHandle()
+            if wh is not None and scr is not None and wh.screen() is not scr:
+                old = wh.screen()
+                print(f"painel: janela estava no monitor '{old.name()}' (x{old.devicePixelRatio()}); "
+                      f"movendo para '{scr.name()}' (x{scr.devicePixelRatio()})")
+                wh.setScreen(scr)
+        except Exception as e:
+            print("painel: bind_screen falhou:", e)
+
+    def native_size_ok(self) -> bool:
+        """True se o tamanho real da janela no Windows (pixels) bate com o tamanho lógico x escala do monitor."""
+        if not IS_WIN or DEMO:
+            return True
+        try:
+            from ctypes import wintypes as wt
+            r = wt.RECT()
+            if not ctypes.windll.user32.GetWindowRect(wt.HWND(int(self.winId())), ctypes.byref(r)):
+                return True
+            wh = self.windowHandle()
+            scr = getattr(self, "_scr", None)
+            if wh is None or scr is None:
+                return True
+            if wh.screen() is not scr:
+                return False
+            return abs((r.right - r.left) - round(self.width() * scr.devicePixelRatio())) <= 2
+        except Exception:
+            return True
+
+    def ensure_native(self):
+        """Chamar logo após show(): se a janela nasceu com escala errada, refaz (uma vez) no monitor certo."""
+        if self.native_size_ok():
+            return
+        print("painel: tamanho nativo diferente do esperado (escala do monitor); recriando a janela")
+        self.hide()
+        self.bind_screen(self._scr)
+        self.relayout()
+        self.show()
+        if not self.native_size_ok():
+            print("painel: ainda fora do esperado após recriar")
 
     def hit_rect_contains(self, gpos: QPoint) -> bool:
         if self.frame.geometry().translated(self.pos()).adjusted(-2, -2, 2, 2).contains(gpos):
@@ -2528,6 +2577,7 @@ class Controller(QObject):
         self.panel.update_state(self.st, self.vol)
         self.panel.relayout()
         self.panel.show()
+        self.panel.ensure_native()
         self.web_flags()
         self.panel.raise_()
         self.panel.activateWindow()
